@@ -282,6 +282,72 @@ function confirmCancelPos() {
     loadActiveOrders()
   })
 }
+
+const PENDING_SECOND_TOKENS = ['POR DEFINIR', 'ESPERANDO SEGUNDO']
+
+function hasPendingSecond(description) {
+  if (!description) return false
+  return PENDING_SECOND_TOKENS.some(token => description.includes(token))
+}
+
+const showAssignSecondModal = ref(false)
+const orderToAssignSecond = ref(null)
+const availableSecondsForOrder = ref([])
+const agotadosForOrder = ref([])
+const selectedNewSecond = ref('')
+const isUpdatingSecond = ref(false)
+
+function openAssignSecondModal(order) {
+  orderToAssignSecond.value = order
+  selectedNewSecond.value = ''
+
+  const descLower = (order.description || '').toLowerCase()
+  const isEjecutivo = descLower.includes('ejecutivo')
+  const targetComboId = isEjecutivo ? 'menu-ejecutivo' : 'menu-clasico'
+  const comboProduct = store.products.find(p => p.id === targetComboId)
+
+  availableSecondsForOrder.value = comboProduct?.options?.segundos || []
+  agotadosForOrder.value = comboProduct?.options?.agotados || []
+  showAssignSecondModal.value = true
+}
+
+function closeAssignSecondModal() {
+  showAssignSecondModal.value = false
+  orderToAssignSecond.value = null
+  selectedNewSecond.value = ''
+}
+
+async function confirmAssignSecond() {
+  if (!orderToAssignSecond.value || !selectedNewSecond.value) return
+
+  isUpdatingSecond.value = true
+  try {
+    const currentDesc = orderToAssignSecond.value.description || ''
+    const updatedDescription = currentDesc.replace(
+      /POR DEFINIR|ESPERANDO SEGUNDO/,
+      selectedNewSecond.value
+    )
+
+    await $fetch('/api/orders/update-description', {
+      method: 'POST',
+      body: {
+        orderId: orderToAssignSecond.value.id,
+        description: updatedDescription
+      }
+    })
+
+    const target = activeOrders.value.find(o => o.id === orderToAssignSecond.value.id)
+    if (target) target.description = updatedDescription
+
+    closeAssignSecondModal()
+    loadActiveOrders()
+  } catch (error) {
+    console.error('Error actualizando segundo:', error)
+  } finally {
+    isUpdatingSecond.value = false
+  }
+}
+
 onBeforeRouteLeave((to, from) => {
   // Si el panel inferior (Carrito/Cocina/Listos) está abierto...
   if (showMobileCart.value) {
@@ -548,11 +614,23 @@ onBeforeRouteLeave((to, from) => {
             
             <p class="text-xs text-slate-500 mb-4 leading-relaxed" :title="order.description">{{ order.description }}</p>
             
-            <div class="flex justify-between items-center pt-3 border-t border-gray-100">
+            <div v-if="hasPendingSecond(order.description)"
+              class="mb-3 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold flex items-center justify-between">
+              <span>Segundo pendiente por definir</span>
+              <span class="uppercase text-[9px] font-black tracking-wider bg-amber-200/70 px-1.5 py-0.5 rounded">Falta segundo</span>
+            </div>
+
+            <div class="flex justify-between items-center pt-3 border-t border-gray-100 gap-2">
               <span class="font-black text-slate-800">S/. {{ order.total.toFixed(2) }}</span>
-              <button @click="askToCancelPos(order)" class="px-3 py-1.5 text-red-600 bg-white border-2 border-red-100 hover:bg-red-50 hover:border-red-200 rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-sm">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" class="w-3.5 h-3.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" /></svg> Anular
-              </button>
+              <div class="flex items-center gap-2">
+                <button v-if="hasPendingSecond(order.description)" @click="openAssignSecondModal(order)"
+                  class="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition shadow-sm active:scale-95">
+                  Definir segundo
+                </button>
+                <button @click="askToCancelPos(order)" class="px-3 py-1.5 text-red-600 bg-white border-2 border-red-100 hover:bg-red-50 hover:border-red-200 rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-sm">
+                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" class="w-3.5 h-3.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" /></svg> Anular
+                </button>
+              </div>
             </div>
           </div>
           
@@ -673,6 +751,14 @@ onBeforeRouteLeave((to, from) => {
             <span v-if="comboSelections.segundo === ''" class="text-[10px] font-bold text-slate-400 uppercase bg-slate-100 px-2 py-0.5 rounded">Sin Segundo</span>
           </div>
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <div @click="toggleSelection('segundo', 'POR DEFINIR')"
+              class="h-full p-4 border-2 border-dashed rounded-xl font-bold text-sm text-center transition flex flex-col items-center justify-center select-none cursor-pointer"
+              :class="comboSelections.segundo === 'POR DEFINIR'
+                ? 'border-amber-500 bg-amber-50 text-amber-800 shadow-sm'
+                : 'border-amber-300 text-amber-700 hover:bg-amber-50/60 bg-white'">
+              <span>Por definir</span>
+              <span class="block text-[9px] uppercase font-black tracking-widest mt-1 opacity-75">Solo entrada</span>
+            </div>
             <div v-for="opt in activeCombo.options.segundos" :key="opt" @click="toggleSelection('segundo', opt)"
               class="h-full p-4 border-2 rounded-xl font-bold text-sm text-center transition flex flex-col items-center justify-center select-none"
               :class="{
@@ -801,7 +887,54 @@ onBeforeRouteLeave((to, from) => {
       </form>
     </div>
   </div>
-  
+  <div v-if="showAssignSecondModal" class="fixed inset-0 z-[95] flex items-center justify-center p-4">
+    <div class="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" @click="!isUpdatingSecond && closeAssignSecondModal()"></div>
+    <div class="relative bg-white rounded-3xl border border-amber-100 shadow-2xl max-w-lg w-full flex flex-col max-h-[85vh] overflow-hidden">
+      <div class="p-5 bg-amber-50 border-b border-amber-100 flex justify-between items-center">
+        <div>
+          <h3 class="text-lg font-black text-amber-900">Completar Segundo</h3>
+          <p class="text-xs font-semibold text-amber-700 mt-0.5">
+            Orden #{{ orderToAssignSecond?.dailyTicket || orderToAssignSecond?.id }} • {{ orderToAssignSecond?.table }}
+          </p>
+        </div>
+        <span class="text-[10px] font-black uppercase tracking-widest bg-white text-amber-700 px-2.5 py-1 rounded-lg border border-amber-200">
+          Solo segundo
+        </span>
+      </div>
+
+      <div class="p-5 overflow-y-auto flex-1">
+        <div v-if="availableSecondsForOrder.length === 0" class="text-center py-8 text-slate-400 text-sm font-medium">
+          No hay segundos configurados en el menú de hoy.
+        </div>
+        <div v-else class="grid grid-cols-2 gap-3">
+          <button v-for="opt in availableSecondsForOrder" :key="opt" type="button"
+            :disabled="agotadosForOrder.includes(opt)"
+            @click="selectedNewSecond = opt"
+            class="p-4 border-2 rounded-xl font-bold text-sm text-center transition flex flex-col items-center justify-center"
+            :class="{
+              'border-amber-500 bg-amber-50 text-amber-900 shadow-sm': selectedNewSecond === opt && !agotadosForOrder.includes(opt),
+              'border-slate-100 text-slate-700 hover:border-slate-300 bg-white': selectedNewSecond !== opt && !agotadosForOrder.includes(opt),
+              'bg-gray-100 text-gray-400 border-gray-200 opacity-60 cursor-not-allowed': agotadosForOrder.includes(opt)
+            }">
+            <span :class="{ 'line-through': agotadosForOrder.includes(opt) }">{{ opt }}</span>
+            <span v-if="agotadosForOrder.includes(opt)" class="text-[9px] text-red-500 mt-1 uppercase font-black">Agotado</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="p-4 bg-slate-50 border-t border-gray-200 flex gap-3">
+        <button @click="closeAssignSecondModal" :disabled="isUpdatingSecond"
+          class="flex-1 bg-white border border-gray-300 text-slate-600 font-bold py-3 rounded-xl hover:bg-gray-100 transition">
+          Cancelar
+        </button>
+        <button @click="confirmAssignSecond" :disabled="!selectedNewSecond || isUpdatingSecond"
+          class="flex-[2] font-bold py-3 rounded-xl shadow-md transition text-white"
+          :class="selectedNewSecond && !isUpdatingSecond ? 'bg-amber-500 hover:bg-amber-600 active:scale-95' : 'bg-gray-300 cursor-not-allowed'">
+          {{ isUpdatingSecond ? 'Enviando...' : 'Enviar Segundo a Cocina' }}
+        </button>
+      </div>
+    </div>
+  </div>
 </template>
 
 <style scoped>

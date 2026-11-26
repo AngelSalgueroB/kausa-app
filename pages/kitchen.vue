@@ -8,6 +8,56 @@ const supabase = useDatabase()
 const cachedOrders = useState('kitchen-cache', () => [])
 const processingIds = useState('kitchen-processing', () => ({}))
 const knownOrderIds = useState('kitchen-known-ids', () => ({}))
+const waitingSecondIds = useState('kitchen-waiting-second', () => ({}))
+
+function hasUnservedPendingSecond(description) {
+  return Boolean(description && description.includes('POR DEFINIR'))
+}
+
+function isWaitingSecond(description) {
+  return Boolean(description && description.includes('ESPERANDO SEGUNDO'))
+}
+
+async function markEntradaServed(order) {
+  if (!order?.description) return
+
+  const rawItems = order.description.split(/,\s*(?![^\[]*\])/)
+  const updatedItems = rawItems.map(rawItem => {
+    if (!rawItem.includes('POR DEFINIR')) return rawItem
+
+    const match = rawItem.match(/(.*?)\[(.*?)\]/)
+    if (!match) return rawItem
+
+    const mainTitle = match[1].trim()
+    const subs = match[2].split(',').map(s => s.trim()).filter(Boolean)
+
+    const updatedSubs = subs.map((sub, index) => {
+      if (index === 0 && !sub.toLowerCase().startsWith('sin ') && !sub.startsWith('✓ ')) {
+        return `✓ ${sub}`
+      }
+      if (sub === 'POR DEFINIR') {
+        return 'ESPERANDO SEGUNDO'
+      }
+      return sub
+    })
+
+    return `${mainTitle} [${updatedSubs.join(', ')}]`
+  })
+
+  const updatedDescription = updatedItems.join(', ')
+  order.description = updatedDescription
+  waitingSecondIds.value[order.id] = true
+
+  try {
+    await $fetch('/api/orders/update-description', {
+      method: 'POST',
+      body: { orderId: order.id, description: updatedDescription }
+    })
+  } catch (e) {
+    console.error('Error marcando entrada servida:', e)
+    loadKitchenOrders()
+  }
+}
 const isInitialLoad = ref(true)
 
 const orders = ref(cachedOrders.value || [])
@@ -101,11 +151,18 @@ async function loadKitchenOrders() {
     let soundTriggered = false
 
     visibleOrders.forEach(order => {
+      const waitingNow = isWaitingSecond(order.description)
+
       if (!knownOrderIds.value[order.id]) {
-        if (!isInitialLoad.value) {
-          soundTriggered = true
-        }
+        if (!isInitialLoad.value) soundTriggered = true
         knownOrderIds.value[order.id] = true
+      } else if (waitingSecondIds.value[order.id] && !waitingNow) {
+        soundTriggered = true
+        delete waitingSecondIds.value[order.id]
+      }
+
+      if (waitingNow) {
+        waitingSecondIds.value[order.id] = true
       }
     })
 
@@ -218,11 +275,16 @@ function getOrderItems(description) {
         text: mainTitle,
         isEjecutivo: isEjecutivo,
         subItems: subItems.map(sub => {
-          const product = store.products.find(p => p.name.toLowerCase() === sub.toLowerCase())
+          const isServed = sub.startsWith('✓ ')
+          const cleanText = isServed ? sub.replace(/^✓\s*/, '') : sub
+          const isPendingSecond = cleanText === 'POR DEFINIR' || cleanText === 'ESPERANDO SEGUNDO'
+          const product = store.products.find(p => p.name.toLowerCase() === cleanText.toLowerCase())
           return {
-            text: sub,
+            text: cleanText,
             category: product ? product.category : 'Desconocido',
-            isSin: sub.toLowerCase().startsWith('sin ')
+            isSin: cleanText.toLowerCase().startsWith('sin '),
+            isServed,
+            isPendingSecond
           }
         })
       }
@@ -332,6 +394,14 @@ function getTicketColor(description) {
           <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="3" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3Z" /></svg>
           ANULADO POR SALÓN
         </div>
+        <div v-if="order.status !== 'Cancelado' && isWaitingSecond(order.description)"
+          class="bg-amber-500 text-white font-black text-center py-2 text-xs uppercase tracking-widest">
+          ENTRADA SERVIDA • ESPERANDO SEGUNDO
+        </div>
+        <div v-else-if="order.status !== 'Cancelado' && hasUnservedPendingSecond(order.description)"
+          class="bg-amber-100 text-amber-900 border-b border-amber-200 font-black text-center py-1.5 text-xs uppercase tracking-widest">
+          SOLO ENTRADA • SEGUNDO POR DEFINIR
+        </div>
 
         <div class="p-3 md:p-4 border-b flex flex-col gap-3 md:gap-4" :class="{
           'bg-red-50 border-red-200': order.status === 'Cancelado',
@@ -420,12 +490,22 @@ function getTicketColor(description) {
                 </p>
               </div>
 
-              <!-- 🟢 EL INGREDIENTE NORMAL -->
+              <div v-else-if="sub.isPendingSecond"
+                class="my-1 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-dashed border-amber-400 text-amber-800 text-xs font-black uppercase tracking-wide flex items-center justify-between">
+                <span>{{ sub.text === 'ESPERANDO SEGUNDO' ? 'Esperando segundo...' : 'segundo por definir' }}</span>
+              </div>
+
               <div v-else class="text-xs md:text-sm font-bold flex items-center gap-2 text-slate-700 py-0.5">
-                <span v-if="!sub.isSin" class="w-1 h-1 md:w-1.5 md:h-1.5 rounded-full" :class="item.isEjecutivo ? 'bg-indigo-500' : 'bg-orange-500'"></span>
+                <span v-if="sub.isServed" class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                <span v-else-if="!sub.isSin" class="w-1 h-1 md:w-1.5 md:h-1.5 rounded-full" :class="item.isEjecutivo ? 'bg-indigo-500' : 'bg-orange-500'"></span>
                 <span v-else class="w-1 h-1 md:w-1.5 md:h-1.5 rounded-full bg-slate-300"></span>
-                <span :class="sub.isSin ? 'text-slate-400 italic font-medium' : 'text-slate-800'">{{ sub.text }}</span>
-                <span v-if="sub.category === 'Bebida' && !sub.isSin" class="ml-auto text-[9px] md:text-[10px] font-black uppercase tracking-widest bg-blue-100 text-blue-700 px-1.5 md:px-2 py-0.5 md:py-1 rounded-md border border-blue-200">Barra</span>
+                <span :class="{
+                  'text-slate-400 line-through font-medium': sub.isServed,
+                  'text-slate-400 italic font-medium': !sub.isServed && sub.isSin,
+                  'text-slate-800': !sub.isServed && !sub.isSin
+                }">{{ sub.text }}</span>
+                <span v-if="sub.isServed" class="ml-auto text-[9px] md:text-[10px] font-black uppercase tracking-widest bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-md border border-emerald-200">Ya servido</span>
+                <span v-else-if="sub.category === 'Bebida' && !sub.isSin" class="ml-auto text-[9px] md:text-[10px] font-black uppercase tracking-widest bg-blue-100 text-blue-700 px-1.5 md:px-2 py-0.5 md:py-1 rounded-md border border-blue-200">Barra</span>
               </div>
 
             </li>
@@ -454,7 +534,19 @@ function getTicketColor(description) {
 
         <div class="p-3 md:p-4 bg-white/50 border-t flex gap-2 md:gap-3 items-stretch">
           
-          <button v-if="order.status !== 'Cancelado'" @click="markAsReady(order.id)" class="flex-1 bg-white border-2 border-emerald-500 text-emerald-600 hover:bg-emerald-500 hover:text-white active:scale-[0.98] transition-all py-2.5 md:py-3 rounded-xl font-black text-sm md:text-base flex items-center justify-center gap-2 shadow-sm">
+          <button v-if="order.status !== 'Cancelado' && hasUnservedPendingSecond(order.description)"
+            @click="markEntradaServed(order)"
+            class="flex-1 bg-amber-500 hover:bg-amber-600 text-white active:scale-[0.98] transition-all py-2.5 md:py-3 rounded-xl font-black text-xs md:text-sm flex items-center justify-center gap-2 shadow-sm">
+            ENTRADA SERVIDA
+          </button>
+
+          <button v-else-if="order.status !== 'Cancelado' && isWaitingSecond(order.description)"
+            disabled
+            class="flex-1 bg-slate-100 border-2 border-slate-200 text-slate-400 cursor-not-allowed py-2.5 md:py-3 rounded-xl font-black text-xs md:text-sm flex items-center justify-center">
+            ESPERANDO SEGUNDO...
+          </button>
+
+          <button v-else-if="order.status !== 'Cancelado'" @click="markAsReady(order.id)" class="flex-1 bg-white border-2 border-emerald-500 text-emerald-600 hover:bg-emerald-500 hover:text-white active:scale-[0.98] transition-all py-2.5 md:py-3 rounded-xl font-black text-sm md:text-base flex items-center justify-center gap-2 shadow-sm">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="3" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
             MARCAR LISTO
           </button>
